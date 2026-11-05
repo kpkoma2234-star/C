@@ -1,0 +1,24 @@
+[Unit]
+Description=Asset Platform API (固定资产管理平台)
+After=network.target mysql.service
+Wants=mysql.service
+
+[Service]
+Type=simple
+User=assetapp
+Group=assetapp
+WorkingDirectory=/opt/asset-platform/server
+EnvironmentFile=/etc/asset-platform/api.env
+ExecStart=/usr/bin/node --max-old-space-size=512 src/index.js
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+LimitNOFILE=65535
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
