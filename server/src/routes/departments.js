@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { query, queryOne } from '../db.js';
+import { query, queryOne, withTransaction } from '../db.js';
 import { requireAuth, requirePasswordChanged, requireRole } from '../middleware/auth.js';
 import { validate } from '../middleware/validate.js';
 import { deptSchema, idParamSchema } from '../validators/index.js';
@@ -95,21 +95,83 @@ departmentsRouter.delete(
          (SELECT COUNT(*) FROM departments WHERE parent_id = ?) AS children,
          (SELECT COUNT(*) FROM users WHERE dept_id = ?) AS users,
          (SELECT COUNT(*) FROM assets WHERE dept_id = ?) AS assets,
-         (SELECT COUNT(*) FROM stocktakes WHERE dept_id = ?) AS stocktakes`,
-      [id, id, id, id],
+         (SELECT COUNT(*) FROM stocktakes WHERE dept_id = ?) AS stocktakes,
+         (SELECT COUNT(*) FROM stocktake_items WHERE expected_dept_id = ?) AS items`,
+      [id, id, id, id, id],
     );
+    const counts = {
+      children: Number(check.children),
+      users: Number(check.users),
+      assets: Number(check.assets),
+      stocktakes: Number(check.stocktakes),
+      items: Number(check.items),
+    };
+    const totalRefs = Object.values(counts).reduce((sum, n) => sum + n, 0);
 
-    const blockers = [];
-    if (Number(check.children) > 0) blockers.push('下级部门');
-    if (Number(check.users) > 0) blockers.push('用户');
-    if (Number(check.assets) > 0) blockers.push('资产（含已删除）');
-    if (Number(check.stocktakes) > 0) blockers.push('盘点任务');
-
-    if (blockers.length > 0) {
-      throw conflict(`该部门仍有关联数据：${blockers.join('、')}，无法删除`);
+    const rawTarget = req.query.target_id;
+    if (rawTarget === undefined || rawTarget === '') {
+      if (totalRefs > 0) {
+        const labels = [];
+        if (counts.children) labels.push(`下级部门 ${counts.children} 个`);
+        if (counts.users) labels.push(`用户 ${counts.users} 人`);
+        if (counts.assets) labels.push(`资产 ${counts.assets} 项（含已删除）`);
+        if (counts.stocktakes) labels.push(`盘点任务 ${counts.stocktakes} 个`);
+        if (counts.items) labels.push(`盘点明细 ${counts.items} 条`);
+        throw conflict(
+          `该部门仍有关联数据：${labels.join('、')}，请选择迁移的目标部门后再删除`,
+          { reason: 'DEPT_IN_USE', ...counts },
+        );
+      }
+      await query('DELETE FROM departments WHERE id = ?', [id]);
+      return ok(res, { migrated: null }, '部门已删除');
     }
 
-    await query('DELETE FROM departments WHERE id = ?', [id]);
-    return ok(res, null, '部门已删除');
+    const targetId = Number(rawTarget);
+    if (!Number.isInteger(targetId) || targetId <= 0) {
+      throw badRequest('目标部门参数不正确');
+    }
+    if (targetId === id) throw badRequest('目标部门不能是当前部门');
+
+    const migrateTo = await queryOne('SELECT id FROM departments WHERE id = ?', [targetId]);
+    if (!migrateTo) throw new HttpError(422, '目标部门不存在');
+
+    const subtree = await getSubtreeIds(id);
+    if (subtree.includes(targetId)) {
+      throw badRequest('不能把关联数据迁移到当前部门或其下级部门');
+    }
+
+    const migrated = await withTransaction(async (conn) => {
+      const [children] = await conn.query(
+        'UPDATE departments SET parent_id = ? WHERE parent_id = ?',
+        [targetId, id],
+      );
+      const [users] = await conn.query('UPDATE users SET dept_id = ? WHERE dept_id = ?', [
+        targetId,
+        id,
+      ]);
+      const [assets] = await conn.query('UPDATE assets SET dept_id = ? WHERE dept_id = ?', [
+        targetId,
+        id,
+      ]);
+      const [stocktakes] = await conn.query(
+        'UPDATE stocktakes SET dept_id = ? WHERE dept_id = ?',
+        [targetId, id],
+      );
+      const [items] = await conn.query(
+        'UPDATE stocktake_items SET expected_dept_id = ? WHERE expected_dept_id = ?',
+        [targetId, id],
+      );
+      await conn.query('DELETE FROM departments WHERE id = ?', [id]);
+
+      return {
+        children: children.affectedRows,
+        users: users.affectedRows,
+        assets: assets.affectedRows,
+        stocktakes: stocktakes.affectedRows,
+        items: items.affectedRows,
+      };
+    });
+
+    return ok(res, { migrated }, '部门已删除，关联数据已迁移');
   },
 );

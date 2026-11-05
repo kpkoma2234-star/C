@@ -24,14 +24,20 @@ export const departmentApi = {
   list: () => http.get('/departments'),
   create: (data) => http.post('/departments', data),
   update: (id, data) => http.put(`/departments/${id}`, data),
-  remove: (id) => http.delete(`/departments/${id}`),
+  remove: (id, targetId) =>
+    http.delete(`/departments/${id}`, {
+      params: targetId ? { target_id: targetId } : undefined,
+    }),
 };
 
 export const categoryApi = {
   list: () => http.get('/categories'),
   create: (data) => http.post('/categories', data),
   update: (id, data) => http.put(`/categories/${id}`, data),
-  remove: (id) => http.delete(`/categories/${id}`),
+  remove: (id, targetId) =>
+    http.delete(`/categories/${id}`, {
+      params: targetId ? { target_id: targetId } : undefined,
+    }),
 };
 
 export const assetApi = {

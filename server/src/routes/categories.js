@@ -1,9 +1,9 @@
 import { Router } from 'express';
-import { query, queryOne } from '../db.js';
+import { query, queryOne, withTransaction } from '../db.js';
 import { requireAuth, requirePasswordChanged, requireRole } from '../middleware/auth.js';
 import { validate } from '../middleware/validate.js';
 import { categorySchema, idParamSchema } from '../validators/index.js';
-import { conflict, HttpError } from '../lib/httpError.js';
+import { badRequest, conflict, HttpError } from '../lib/httpError.js';
 import { ok } from '../lib/respond.js';
 
 export const categoriesRouter = Router();
@@ -81,11 +81,42 @@ categoriesRouter.delete(
       'SELECT COUNT(*) AS total FROM assets WHERE category_id = ?',
       [id],
     );
-    if (Number(assetCount?.total ?? 0) > 0) {
-      throw conflict('该分类下仍有资产（含已删除），无法删除');
+    const total = Number(assetCount?.total ?? 0);
+
+    const rawTarget = req.query.target_id;
+    if (rawTarget === undefined || rawTarget === '') {
+      if (total > 0) {
+        throw conflict(
+          `该分类下仍有 ${total} 项资产（含已删除），请选择迁移的目标分类后再删除`,
+          { reason: 'CATEGORY_IN_USE', assetCount: total },
+        );
+      }
+      await query('DELETE FROM asset_categories WHERE id = ?', [id]);
+      return ok(res, { migratedAssets: 0 }, '分类已删除');
     }
 
-    await query('DELETE FROM asset_categories WHERE id = ?', [id]);
-    return ok(res, null, '分类已删除');
+    const targetId = Number(rawTarget);
+    if (!Number.isInteger(targetId) || targetId <= 0) {
+      throw badRequest('目标分类参数不正确');
+    }
+    if (targetId === id) throw badRequest('目标分类不能是当前分类');
+
+    const migrateTo = await queryOne('SELECT id FROM asset_categories WHERE id = ?', [targetId]);
+    if (!migrateTo) throw new HttpError(422, '目标分类不存在');
+
+    const migratedAssets = await withTransaction(async (conn) => {
+      const [result] = await conn.query(
+        'UPDATE assets SET category_id = ? WHERE category_id = ?',
+        [targetId, id],
+      );
+      await conn.query('DELETE FROM asset_categories WHERE id = ?', [id]);
+      return result.affectedRows;
+    });
+
+    return ok(
+      res,
+      { migratedAssets },
+      `分类已删除，${migratedAssets} 项资产已迁移`,
+    );
   },
 );

@@ -71,11 +71,49 @@
         <el-button type="primary" :loading="submitting" @click="submit">保存</el-button>
       </template>
     </el-dialog>
+
+    <el-dialog
+      v-model="migrateVisible"
+      title="迁移关联数据后删除部门"
+      width="560px"
+      :close-on-click-modal="false"
+    >
+      <p class="migrate-text">
+        部门「{{ migrateRow?.name }}」下仍有关联数据，删除前请选择要迁移到的目标部门：
+      </p>
+      <ul class="migrate-list">
+        <li v-if="migrateCounts.children">下级部门 {{ migrateCounts.children }} 个</li>
+        <li v-if="migrateCounts.users">用户 {{ migrateCounts.users }} 人</li>
+        <li v-if="migrateCounts.assets">资产 {{ migrateCounts.assets }} 项（含已删除）</li>
+        <li v-if="migrateCounts.stocktakes">盘点任务 {{ migrateCounts.stocktakes }} 个</li>
+        <li v-if="migrateCounts.items">盘点明细 {{ migrateCounts.items }} 条</li>
+      </ul>
+      <DeptTreeSelect
+        v-model="migrateTarget"
+        :data="targetDeptTree"
+        width="100%"
+        placeholder="请选择目标部门"
+      />
+      <p v-if="targetDeptTree.length === 0" class="migrate-hint">
+        没有其他部门可选，请先新增一个部门再删除。
+      </p>
+      <template #footer>
+        <el-button @click="migrateVisible = false">取消</el-button>
+        <el-button
+          type="danger"
+          :loading="migrating"
+          :disabled="!migrateTarget"
+          @click="confirmMigrate"
+        >
+          迁移并删除
+        </el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <script setup>
-import { onMounted, reactive, ref } from 'vue';
+import { computed, onMounted, reactive, ref } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { Plus } from '@element-plus/icons-vue';
 import DeptTreeSelect from '../components/DeptTreeSelect.vue';
@@ -88,6 +126,29 @@ const submitting = ref(false);
 const dialogVisible = ref(false);
 const editingId = ref(null);
 const formRef = ref(null);
+const migrateVisible = ref(false);
+const migrating = ref(false);
+const migrateRow = ref(null);
+const migrateTarget = ref(null);
+const migrateCounts = reactive({
+  children: 0,
+  users: 0,
+  assets: 0,
+  stocktakes: 0,
+  items: 0,
+});
+
+const targetDeptTree = computed(() => {
+  const excludeId = migrateRow.value?.id;
+  const walk = (nodes) =>
+    nodes
+      .filter((node) => node.id !== excludeId)
+      .map((node) => ({
+        ...node,
+        children: node.children?.length ? walk(node.children) : undefined,
+      }));
+  return walk(meta.departmentTree);
+});
 
 const form = reactive({
   parent_id: null,
@@ -176,17 +237,52 @@ async function submit() {
 async function remove(row) {
   try {
     await ElMessageBox.confirm(
-      `确定删除部门「${row.name}」吗？如仍有下级部门、用户或资产将无法删除。`,
+      `确定删除部门「${row.name}」吗？如仍有下级部门、用户、资产或盘点任务，会先让你选择迁移的目标部门。`,
       '删除部门',
       { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' },
     );
+  } catch {
+    return;
+  }
+
+  try {
     await departmentApi.remove(row.id);
     ElMessage.success('部门已删除');
     await load();
   } catch (error) {
-    if (error !== 'cancel' && error !== 'close') {
-      ElMessage.error(error.message || '删除失败');
+    if (error.status === 409 && error.details?.reason === 'DEPT_IN_USE') {
+      migrateRow.value = row;
+      Object.assign(migrateCounts, {
+        children: Number(error.details.children ?? 0),
+        users: Number(error.details.users ?? 0),
+        assets: Number(error.details.assets ?? 0),
+        stocktakes: Number(error.details.stocktakes ?? 0),
+        items: Number(error.details.items ?? 0),
+      });
+      migrateTarget.value = null;
+      migrateVisible.value = true;
+      return;
     }
+    ElMessage.error(error.message || '删除失败');
+  }
+}
+
+async function confirmMigrate() {
+  if (!migrateTarget.value) {
+    ElMessage.warning('请选择目标部门');
+    return;
+  }
+
+  migrating.value = true;
+  try {
+    await departmentApi.remove(migrateRow.value.id, migrateTarget.value);
+    ElMessage.success('部门已删除，关联数据已迁移');
+    migrateVisible.value = false;
+    await load();
+  } catch (error) {
+    ElMessage.error(error.message || '删除失败');
+  } finally {
+    migrating.value = false;
   }
 }
 
@@ -195,3 +291,24 @@ onMounted(async () => {
   load();
 });
 </script>
+
+<style scoped>
+.migrate-text {
+  margin: 0 0 12px;
+  line-height: 1.7;
+  color: var(--text-2);
+}
+
+.migrate-list {
+  margin: 0 0 16px;
+  padding-left: 20px;
+  color: var(--text-2);
+  line-height: 1.8;
+}
+
+.migrate-hint {
+  margin: 10px 0 0;
+  color: var(--text-4);
+  font-size: 13px;
+}
+</style>

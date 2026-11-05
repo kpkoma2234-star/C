@@ -69,11 +69,51 @@
         <el-button type="primary" :loading="submitting" @click="submit">保存</el-button>
       </template>
     </el-dialog>
+
+    <el-dialog
+      v-model="migrateVisible"
+      title="迁移资产后删除分类"
+      width="520px"
+      :close-on-click-modal="false"
+    >
+      <p class="migrate-text">
+        分类「{{ migrateRow?.name }}」下还有
+        <strong>{{ migrateAssetCount }}</strong>
+        项资产（含已删除）。删除前请选择要迁移到的目标分类，迁移不会丢失资产数据。
+      </p>
+      <el-select
+        v-model="migrateTarget"
+        placeholder="请选择目标分类"
+        filterable
+        style="width: 100%"
+      >
+        <el-option
+          v-for="item in otherCategories"
+          :key="item.id"
+          :label="item.name"
+          :value="item.id"
+        />
+      </el-select>
+      <p v-if="otherCategories.length === 0" class="migrate-hint">
+        没有其他分类可选，请先新增一个分类再删除。
+      </p>
+      <template #footer>
+        <el-button @click="migrateVisible = false">取消</el-button>
+        <el-button
+          type="danger"
+          :loading="migrating"
+          :disabled="!migrateTarget"
+          @click="confirmMigrate"
+        >
+          迁移并删除
+        </el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <script setup>
-import { onMounted, reactive, ref } from 'vue';
+import { computed, onMounted, reactive, ref } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { Plus } from '@element-plus/icons-vue';
 import { categoryApi } from '../api/index.js';
@@ -85,6 +125,15 @@ const submitting = ref(false);
 const dialogVisible = ref(false);
 const editingId = ref(null);
 const formRef = ref(null);
+const migrateVisible = ref(false);
+const migrating = ref(false);
+const migrateRow = ref(null);
+const migrateTarget = ref(null);
+const migrateAssetCount = ref(0);
+
+const otherCategories = computed(() =>
+  meta.categories.filter((item) => item.id !== migrateRow.value?.id),
+);
 
 const form = reactive({
   name: '',
@@ -169,17 +218,46 @@ async function submit() {
 async function remove(row) {
   try {
     await ElMessageBox.confirm(
-      `确定删除分类「${row.name}」吗？该分类下还有 ${row.asset_count} 项活跃资产。`,
+      `确定删除分类「${row.name}」吗？如该分类下仍有资产，会先让你选择迁移的目标分类。`,
       '删除分类',
       { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' },
     );
+  } catch {
+    return;
+  }
+
+  try {
     await categoryApi.remove(row.id);
     ElMessage.success('分类已删除');
     await load();
   } catch (error) {
-    if (error !== 'cancel' && error !== 'close') {
-      ElMessage.error(error.message || '删除失败');
+    if (error.status === 409 && error.details?.reason === 'CATEGORY_IN_USE') {
+      migrateRow.value = row;
+      migrateAssetCount.value = Number(error.details.assetCount ?? row.asset_count ?? 0);
+      migrateTarget.value = null;
+      migrateVisible.value = true;
+      return;
     }
+    ElMessage.error(error.message || '删除失败');
+  }
+}
+
+async function confirmMigrate() {
+  if (!migrateTarget.value) {
+    ElMessage.warning('请选择目标分类');
+    return;
+  }
+
+  migrating.value = true;
+  try {
+    const result = await categoryApi.remove(migrateRow.value.id, migrateTarget.value);
+    ElMessage.success(`分类已删除，${result?.migratedAssets ?? 0} 项资产已迁移`);
+    migrateVisible.value = false;
+    await load();
+  } catch (error) {
+    ElMessage.error(error.message || '删除失败');
+  } finally {
+    migrating.value = false;
   }
 }
 
@@ -190,5 +268,17 @@ onMounted(load);
 .unit {
   margin-left: 8px;
   color: var(--text-4);
+}
+
+.migrate-text {
+  margin: 0 0 14px;
+  line-height: 1.7;
+  color: var(--text-2);
+}
+
+.migrate-hint {
+  margin: 10px 0 0;
+  color: var(--text-4);
+  font-size: 13px;
 }
 </style>

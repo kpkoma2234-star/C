@@ -1,7 +1,7 @@
 <template>
   <el-tree-select
     v-model="value"
-    :data="meta.departmentTree"
+    :data="treeData"
     :props="{ value: 'id', label: 'name', children: 'children' }"
     node-key="id"
     check-strictly
@@ -25,11 +25,13 @@ const props = defineProps({
   placeholder: { type: String, default: '全部部门' },
   width: { type: String, default: '180px' },
   disabled: { type: Boolean, default: false },
+  data: { type: Array, default: null },
 });
 
 const emit = defineEmits(['update:modelValue']);
 const meta = useMetaStore();
 const loading = ref(false);
+const treeData = computed(() => props.data ?? meta.departmentTree);
 
 const value = computed({
   get: () => (props.modelValue === '' ? null : props.modelValue ?? null),
